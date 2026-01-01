@@ -1,0 +1,36 @@
+# Python virtual environment
+.venv/
+venv/
+env/
+
+# Excel files (except sample)
+*.xlsx
+!sample_contacts.xlsx
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# PyWhatKit files
+pywhatkit_dbs.txt
+
+whatsapp_session/
+
+contacts.xlsx
+sent_log.json
