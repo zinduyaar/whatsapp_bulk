@@ -4,6 +4,36 @@ Sends messages in batches to avoid spam detection
 Optimized for speed with safety measures
 """
 
+# ============================================================================
+# CONFIGURATION - Edit these settings
+# ============================================================================
+
+# Excel file with contacts (Name and Phone columns)
+EXCEL_FILE = "contacts.xlsx"
+
+# Image/Poster settings
+SEND_POSTER = True  # Set to True to send image with message
+IMAGE_PATH = "poster.jpeg"  # Path to image file (used only if SEND_POSTER=True)
+
+# Batch settings
+BATCH_SIZE = 50  # Number of contacts to send per batch
+DELAY_BETWEEN_MESSAGES = 6  # Seconds to wait between messages (6 for images, 5 for text)
+
+# Message template - use {Name} as placeholder
+MESSAGE_TEMPLATE = """Hare Krishna {Name} Ji🙏
+
+Wishing you a very Happy New Year 2026.
+May this year bring you closer to Śrī Krishna, filling your life with peace and devotion.
+Please do visit the temple whenever possible to seek the Lord's blessings .
+
+Regards
+Karuna Chandra Das
+ISKCON Temple"""
+
+# ============================================================================
+# End of Configuration
+# ============================================================================
+
 import pandas as pd
 from selenium import webdriver
 from selenium.webdriver.common.by import By
@@ -76,6 +106,28 @@ def create_message(name, template):
     return template.replace("{Name}", name)
 
 
+def validate_image_file(image_path):
+    """Validate that image file exists and is a valid format"""
+    if not image_path:
+        return True  # No image specified, text-only mode
+    
+    if not os.path.exists(image_path):
+        print(f"❌ Error: Image file not found: {image_path}")
+        return False
+    
+    valid_extensions = ['.jpg', '.jpeg', '.png', '.gif', '.webp']
+    ext = os.path.splitext(image_path)[1].lower()
+    
+    if ext not in valid_extensions:
+        print(f"❌ Error: Invalid image format. Supported: {', '.join(valid_extensions)}")
+        return False
+    
+    file_size = os.path.getsize(image_path) / (1024 * 1024)  # Size in MB
+    print(f"✓ Image found: {os.path.basename(image_path)} ({file_size:.2f} MB)")
+    
+    return True
+
+
 def load_sent_log():
     """Load list of already sent phone numbers"""
     if os.path.exists('sent_log.json'):
@@ -100,8 +152,11 @@ def initialize_driver():
     chrome_options.add_experimental_option("excludeSwitches", ["enable-automation"])
     chrome_options.add_experimental_option('useAutomationExtension', False)
     
-    # Keep user data to stay logged in
-    chrome_options.add_argument("user-data-dir=./whatsapp_session")
+    # Keep user data to stay logged in (use absolute path for Windows compatibility)
+    import os
+    user_data_dir = os.path.abspath("./whatsapp_session")
+    chrome_options.add_argument(f"user-data-dir={user_data_dir}")
+    chrome_options.add_argument("--profile-directory=Default")
     
     driver = webdriver.Chrome(options=chrome_options)
     driver.get("https://web.whatsapp.com")
@@ -147,17 +202,46 @@ def initialize_driver():
     return driver
 
 
-def send_message(driver, phone, message, name):
-    """Send message to a specific phone number"""
+def send_message(driver, phone, message, name, image_path=None):
+    """Send message (with optional image) to a specific phone number"""
     try:
-        # Open chat with phone number and encoded message
+        # If image is specified, copy it to clipboard FIRST before opening URL
+        if image_path:
+            print(f"  📸 Step 1: Copying image to clipboard BEFORE opening URL...")
+            abs_image_path = os.path.abspath(image_path)
+            
+            if platform.system() == 'Darwin':  # macOS
+                os.system(f'osascript -e \'set the clipboard to (read (POSIX file "{abs_image_path}") as JPEG picture)\'')  
+                print(f"  ✓ Image copied to clipboard (macOS)")
+                
+            elif platform.system() == 'Windows':
+                ps_command = f'powershell -command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::SetImage([System.Drawing.Image]::FromFile(\\"{abs_image_path}\\"))"'
+                os.system(ps_command)
+                print(f"  ✓ Image copied to clipboard (Windows)")
+                
+            else:  # Linux
+                os.system(f'xclip -selection clipboard -t image/png -i "{abs_image_path}"')
+                print(f"  ✓ Image copied to clipboard (Linux)")
+            
+            time.sleep(1)
+        
+        print(f"  🔄 Step 2: Opening chat for {name}...")
+        # Open chat with phone number and pre-filled message
         encoded_message = urllib.parse.quote(message)
         url = f"https://web.whatsapp.com/send?phone={phone}&text={encoded_message}"
         
         driver.get(url)
         
-        # Wait for chat to load
-        time.sleep(5)
+        # Wait for chat to load by checking for message box presence
+        print(f"  ⏳ Step 3: Waiting for chat to load...")
+        try:
+            WebDriverWait(driver, 15).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR, 'footer'))
+            )
+            print(f"  ✓ Step 4: Chat loaded successfully")
+        except:
+            print(f"  ⚠️ Chat load timeout, continuing anyway...")
+            time.sleep(3)
         
         # Check if it's an invalid number
         try:
@@ -167,31 +251,95 @@ def send_message(driver, phone, message, name):
         except:
             pass  # Valid number, continue
         
-        # Find message input box and press Enter
-        try:
-            message_box = WebDriverWait(driver, 15).until(
-                EC.presence_of_element_located((By.XPATH, '//div[@contenteditable="true"][@data-tab="10"]'))
-            )
+        # If image mode, paste image immediately
+        if image_path:
+            print(f"  🔍 Step 5: Finding message box...")
+            # Find message box (text already pre-filled from URL)
+            message_box = None
+            msg_selectors = [
+                (By.XPATH, '//div[@contenteditable="true"][@data-tab="10"]'),
+                (By.CSS_SELECTOR, 'div[contenteditable="true"][data-tab="10"]'),
+                (By.XPATH, '//div[@role="textbox"][@contenteditable="true"]'),
+                (By.CSS_SELECTOR, 'footer div[contenteditable="true"]')
+            ]
             
+            for selector_type, selector in msg_selectors:
+                try:
+                    message_box = WebDriverWait(driver, 5).until(
+                        EC.presence_of_element_located((selector_type, selector))
+                    )
+                    print(f"  ✓ Step 6: Found message box")
+                    break
+                except:
+                    continue
+            
+            if not message_box:
+                print(f"  ❌ Could not find message box for {name}")
+                return False
+            
+            print(f"  👆 Step 7: Clicking message box...")
             message_box.click()
             time.sleep(0.5)
-            message_box.send_keys(Keys.ENTER)
-            time.sleep(2)
             
-            print(f"  ✓ Sent to {name}")
+            print(f"  📋 Step 8: Pasting image IMMEDIATELY (Cmd+V)...")
+            paste_start = time.time()
+            # Paste image using Cmd+V (Mac) or Ctrl+V (Windows/Linux)
+            if platform.system() == 'Darwin':
+                message_box.send_keys(Keys.COMMAND, 'v')
+            else:
+                message_box.send_keys(Keys.CONTROL, 'v')
+            paste_end = time.time()
+            print(f"  ⏱️  Paste command took: {paste_end - paste_start:.2f}s")
+            
+            print(f"  ⏳ Step 9: Waiting for preview dialog (checking for Send button)...")
+            search_start = time.time()
+            
+            try:
+                # Use the selector that works perfectly
+                send_button = WebDriverWait(driver, 10).until(
+                    EC.element_to_be_clickable((By.XPATH, '//div[@aria-label="Send"]'))
+                )
+                search_end = time.time()
+                print(f"  ⏱️  Found Send button in {search_end - search_start:.2f}s")
+                print(f"  ✓ Step 10: Preview loaded, Send button found!")
+            except Exception as e:
+                print(f"  ❌ Could not find Send button: {str(e)}")
+                return False
+            
+            print(f"  🖱️ Step 11: Clicking Send button...")
+            # Click the send button using JavaScript to avoid interception
+            driver.execute_script("arguments[0].click();", send_button)
+            time.sleep(2)  # Brief wait to confirm send
+            
+            print(f"  ✅ Step 12: Sent image + caption to {name}")
             return True
-            
-        except TimeoutException:
-            print(f"  ❌ Couldn't find message box for {name}")
-            return False
+        
+        else:
+            # Text-only mode (original behavior)
+            try:
+                message_box = WebDriverWait(driver, 15).until(
+                    EC.presence_of_element_located((By.XPATH, '//div[@contenteditable="true"][@data-tab="10"]'))
+                )
+                
+                message_box.click()
+                time.sleep(0.5)
+                message_box.send_keys(Keys.ENTER)
+                time.sleep(2)
+                
+                print(f"  ✓ Sent to {name}")
+                return True
+                
+            except TimeoutException:
+                print(f"  ❌ Couldn't find message box for {name}")
+                return False
             
     except Exception as e:
         print(f"  ❌ Error sending to {name}: {str(e)}")
         return False
 
 
-def send_bulk_messages(driver, contacts, message_template, batch_size=50, delay=3):
-    """Send messages to contacts in batches"""
+def send_bulk_messages(driver, contacts, message_template, batch_size=50, delay=3, image_path=None):
+    """Send messages to contacts in batches (with optional image)"""
     # Load already sent contacts
     sent_phones = load_sent_log()
     
@@ -230,8 +378,8 @@ def send_bulk_messages(driver, contacts, message_template, batch_size=50, delay=
         # Create personalized message
         message = create_message(name, message_template)
         
-        # Send message
-        if send_message(driver, phone, message, name):
+        # Send message (with image if specified)
+        if send_message(driver, phone, message, name, image_path):
             success_count += 1
             sent_phones.add(phone)
             # Save progress after each successful send
@@ -268,19 +416,19 @@ def main():
     print("📱 WhatsApp Bulk Message Sender (Batch Edition)")
     print("="*60 + "\n")
     
-    # Excel file - default
-    excel_file = "contacts.xlsx"
+    # Use configuration from top of file
+    excel_file = EXCEL_FILE
+    image_path = IMAGE_PATH if SEND_POSTER else None
+    batch_size = BATCH_SIZE
+    message_template = MESSAGE_TEMPLATE
+    
+    # Validate image if specified
+    if image_path and not validate_image_file(image_path):
+        print("\n❌ Please fix the image file and try again.")
+        sys.exit(1)
     
     # Read contacts
     contacts = read_excel_file(excel_file)
-    
-    # Hardcoded message template
-    message_template = """Hare Krishna {Name} 🙏
-
-On this auspicious New Year, I offer my humble obeisances and heartfelt wishes to all of you 🌸
-May this year bring stronger determination to chant the Holy Names 🕉️, deeper faith in Krishna 💛, and steady progress on the path of bhakti 🌿. Let us keep Krishna at the center of our lives and serve with sincerity, humility, and gratitude.
-
-✨ Wishing you a spiritually uplifting and blissful New Year ✨"""
     
     # Show preview
     print("\n" + "="*60)
@@ -290,13 +438,15 @@ May this year bring stronger determination to chant the Holy Names 🕉️, deep
     print(sample_message)
     print("="*60)
     
-    # Batch configuration - hardcoded
-    batch_size = 500  # Start with 1 for testing
-    delay = 5  # 5 seconds between messages
+    # Calculate delay based on mode
+    delay = DELAY_BETWEEN_MESSAGES
     
-    print(f"\n✓ Batch size: {batch_size} contact(s)")
+    print(f"\n✓ Mode: {'Image + Caption' if image_path else 'Text Only'}")
+    print(f"✓ Batch size: {batch_size} contact(s)")
     print(f"✓ Delay: {delay} seconds")
     print(f"✓ Excel file: {excel_file}")
+    if image_path:
+        print(f"✓ Image: {os.path.basename(image_path)}")
     
     input("\n✅ Press Enter to start sending messages...")
     
@@ -304,8 +454,8 @@ May this year bring stronger determination to chant the Holy Names 🕉️, deep
     driver = initialize_driver()
     
     try:
-        # Send messages in batch
-        send_bulk_messages(driver, contacts, message_template, batch_size, delay)
+        # Send messages in batch (with image if specified)
+        send_bulk_messages(driver, contacts, message_template, batch_size, delay, image_path)
         
     except KeyboardInterrupt:
         print("\n\n⚠️  Interrupted by user. Closing...")
